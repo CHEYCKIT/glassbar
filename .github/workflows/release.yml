@@ -29,7 +29,7 @@ jobs:
             -p:Platform=x64 `
             -p:WindowsPackageType=None
 
-      - name: Publish portable x64
+      - name: Publish x64
         shell: pwsh
         run: |
           dotnet publish src/TranslucentTabBar/TranslucentTabBar.csproj `
@@ -52,16 +52,42 @@ jobs:
           }
           Get-Item "publish/Glassbar-win-x64/Assets/ExplorerTAP.dll" | Select-Object Name, Length, LastWriteTimeUtc
 
-      - name: Package portable zip
+      - name: Build Windows installer (Inno Setup)
         shell: pwsh
         run: |
-          Compress-Archive -Path "publish/Glassbar-win-x64/*" -DestinationPath "Glassbar-portable-x64.zip" -Force
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            }
+          }
 
-      - name: Upload build artifact
+          $version = "${{ github.ref_name }}"
+          if ($version -match '^v(.+)$') {
+            $version = $Matches[1]
+          } else {
+            $version = "0.0.0-dev"
+          }
+
+          & $iscc "/DMyAppVersion=$version" "installer\Glassbar.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+
+          if (-not (Test-Path "dist/Glassbar-Setup-x64.exe")) {
+            throw "dist/Glassbar-Setup-x64.exe was not generated"
+          }
+          Get-Item "dist/Glassbar-Setup-x64.exe" | Select-Object Name, Length
+
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Glassbar-portable-x64
-          path: Glassbar-portable-x64.zip
+          name: Glassbar-Setup-x64
+          path: dist/Glassbar-Setup-x64.exe
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -71,16 +97,16 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $notes = @"
-          ## What's Fixed
+          ## What's New
+          - **Windows Installer (\`Glassbar-Setup-x64.exe\`)**: Proper per-user Windows installer with Start Menu shortcut, optional Desktop shortcut, optional launch-at-startup integration, and clean Add/Remove Programs uninstall (no admin prompt required).
           - **Fixed Windows 11 26H2 (KB5132057 / build 26300.10075+) taskbar transparency breakage**: Updated bundled \`ExplorerTAP.dll\` from upstream TranslucentTB 2026.4, which resolves the taskbar XAML visual tree change introduced alongside native movable taskbar positioning (top/left/right).
           - **White squares & TAP leak fixes**: Includes upstream ExplorerTAP fixes for white squares on the taskbar and leaked property-changed callbacks.
-          - **Reliable DLL upgrades**: \`TaskbarService\` now checks file length and SHA-256 hash when copying \`ExplorerTAP.dll\` to \`TempState\` so upgrades always replace stale copies regardless of timestamps.
+          - **Reliable DLL upgrades**: \`TaskbarService\` checks file length and SHA-256 hash when copying \`ExplorerTAP.dll\` to \`TempState\` so upgrades always replace stale copies regardless of timestamps.
 
-          ## How to Run (Portable x64)
-          1. Download and extract \`Glassbar-portable-x64.zip\`.
-          2. If you previously ran an older version of Glassbar or TranslucentTB, restart **Windows Explorer** in Task Manager (or reboot) so Explorer unloads the old \`ExplorerTAP.dll\`.
-          3. Run \`TranslucentTabBar.exe\`.
+          ## How to Install
+          1. Download and run \`Glassbar-Setup-x64.exe\`.
+          2. If you previously ran an older version of Glassbar or TranslucentTB in this session, restart **Windows Explorer** in Task Manager (or reboot) so Explorer unloads the old \`ExplorerTAP.dll\`.
           "@
-          gh release create "$tag" "Glassbar-portable-x64.zip" `
+          gh release create "$tag" "dist/Glassbar-Setup-x64.exe" `
             --title "Glassbar $tag" `
             --notes "$notes"
