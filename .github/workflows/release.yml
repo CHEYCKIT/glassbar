@@ -1,0 +1,87 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          include-prerelease: true
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          dotnet test tests/TranslucentTabBar.Tests/TranslucentTabBar.Tests.csproj `
+            -c Release `
+            -p:Platform=x64 `
+            -p:WindowsPackageType=None
+
+      - name: Publish portable x64
+        shell: pwsh
+        run: |
+          dotnet publish src/TranslucentTabBar/TranslucentTabBar.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Platform=x64 `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -o publish/Glassbar-win-x64
+
+      - name: Verify build outputs
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "publish/Glassbar-win-x64/TranslucentTabBar.exe")) {
+            throw "TranslucentTabBar.exe not found in publish output"
+          }
+          if (-not (Test-Path "publish/Glassbar-win-x64/Assets/ExplorerTAP.dll")) {
+            throw "Assets/ExplorerTAP.dll not found in publish output"
+          }
+          Get-Item "publish/Glassbar-win-x64/Assets/ExplorerTAP.dll" | Select-Object Name, Length, LastWriteTimeUtc
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "publish/Glassbar-win-x64/*" -DestinationPath "Glassbar-portable-x64.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Glassbar-portable-x64
+          path: Glassbar-portable-x64.zip
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = @"
+          ## What's Fixed
+          - **Fixed Windows 11 26H2 (KB5132057 / build 26300.10075+) taskbar transparency breakage**: Updated bundled \`ExplorerTAP.dll\` from upstream TranslucentTB 2026.4, which resolves the taskbar XAML visual tree change introduced alongside native movable taskbar positioning (top/left/right).
+          - **White squares & TAP leak fixes**: Includes upstream ExplorerTAP fixes for white squares on the taskbar and leaked property-changed callbacks.
+          - **Reliable DLL upgrades**: \`TaskbarService\` now checks file length and SHA-256 hash when copying \`ExplorerTAP.dll\` to \`TempState\` so upgrades always replace stale copies regardless of timestamps.
+
+          ## How to Run (Portable x64)
+          1. Download and extract \`Glassbar-portable-x64.zip\`.
+          2. If you previously ran an older version of Glassbar or TranslucentTB, restart **Windows Explorer** in Task Manager (or reboot) so Explorer unloads the old \`ExplorerTAP.dll\`.
+          3. Run \`TranslucentTabBar.exe\`.
+          "@
+          gh release create "$tag" "Glassbar-portable-x64.zip" `
+            --title "Glassbar $tag" `
+            --notes "$notes"
